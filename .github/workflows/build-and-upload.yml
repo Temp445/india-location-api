@@ -1,3 +1,4 @@
+
 name: Build India Overture DB & Upload to Hugging Face
 
 on:
@@ -5,29 +6,302 @@ on:
     - cron: '0 2 25 * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: india-overture-database-build
+  cancel-in-progress: false
+
 jobs:
   build-and-publish:
+    name: Build and Publish India Location Database
     runs-on: ubuntu-latest
+    timeout-minutes: 360
+
     steps:
-      - uses: actions/checkout@v4
 
-      - name: Install DuckDB, SQLite & Hugging Face CLI
-        run: |
-          sudo apt-get update && sudo apt-get install -y sqlite3 jq
-          pip install -U duckdb "huggingface_hub[cli]" hf_transfer
+      # ------------------------------------------------
+      # 1. CHECKOUT SOURCE CODE
+      # ------------------------------------------------
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-      - name: Extract Latest Overture India Data & Build Indexes
+      # ------------------------------------------------
+      # 2. INSTALL SYSTEM DEPENDENCIES
+      # ------------------------------------------------
+      - name: Install System Dependencies
         run: |
-          LATEST=$(python3 -c "import urllib.request, json; print(json.loads(urllib.request.urlopen('https://' + 'stac.overturemaps.org/catalog.json').read())['latest'])")
-          echo "Using Overture Release: $LATEST"
-          sed "s/__RELEASE__/$LATEST/g" build_india_full.sql > run.sql
-          python3 -c "import duckdb; duckdb.sql(open('run.sql').read())"
-          bash build_indexes.sh
+          set -e
+
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            sqlite3 \
+            python3 \
+            python3-venv \
+            python3-pip \
+            curl \
+            jq
+
+          python3 --version
+          sqlite3 --version
+
+      # ------------------------------------------------
+      # 3. INSTALL PYTHON PACKAGES
+      # ------------------------------------------------
+      - name: Setup Python Environment
+        run: |
+          set -e
+
+          python3 -m venv .venv
+
+          .venv/bin/python -m pip install --upgrade pip
+
+          .venv/bin/python -m pip install \
+            duckdb \
+            huggingface_hub
+
+          echo "Checking DuckDB..."
+          .venv/bin/python -c "import duckdb; print(duckdb.__version__)"
+
+          echo "Checking Hugging Face CLI..."
+          .venv/bin/hf --help
+
+      # ------------------------------------------------
+      # 4. GET LATEST OVERTURE RELEASE
+      # ------------------------------------------------
+      - name: Get Latest Overture Release
+        id: overture
+        run: |
+          set -e
+
+          LATEST=$(
+            python3 - <<'PY'
+          import json
+          import urllib.request
+
+          url = "https://stac.overturemaps.org/catalog.json"
+
+          request = urllib.request.Request(
+              url,
+              headers={"User-Agent": "ACE-India-Location-API"}
+          )
+
+          with urllib.request.urlopen(request, timeout=60) as response:
+              data = json.load(response)
+
+          release = data.get("latest")
+
+          if not release:
+              raise RuntimeError("Latest Overture release not found")
+
+          print(release)
+          PY
+          )
+
+          echo "Overture Release: $LATEST"
+
+          echo "release=$LATEST" >> "$GITHUB_OUTPUT"
+
+      # ------------------------------------------------
+      # 5. PREPARE SQL SCRIPT
+      # ------------------------------------------------
+      - name: Prepare Database SQL
+        env:
+          OVERTURE_RELEASE: ${{ steps.overture.outputs.release }}
+        run: |
+          set -e
+
+          if [ ! -f build_india_full.sql ]; then
+            echo "ERROR: build_india_full.sql not found"
+            exit 1
+          fi
+
+          if [ -z "$OVERTURE_RELEASE" ]; then
+            echo "ERROR: Overture release is empty"
+            exit 1
+          fi
+
+          sed \
+            "s/__RELEASE__/${OVERTURE_RELEASE}/g" \
+            build_india_full.sql > run.sql
+
+          if grep -q "__RELEASE__" run.sql; then
+            echo "ERROR: Overture release placeholder remains"
+            exit 1
+          fi
+
+          echo "SQL script prepared successfully."
+
+      # ------------------------------------------------
+      # 6. BUILD INDIA DATABASE
+      # ------------------------------------------------
+      - name: Extract India Overture Data
+        run: |
+          set -e
+
+          echo "Starting India database extraction..."
+
+          .venv/bin/python - <<'PY'
+          import duckdb
+          import os
+
+          database_file = "india_locations.db"
+
+          if os.path.exists(database_file):
+              os.remove(database_file)
+
+          connection = duckdb.connect()
+
+          try:
+              with open("run.sql", "r", encoding="utf-8") as file:
+                  sql = file.read()
+
+              connection.execute(sql)
+
+              print("Database extraction completed successfully.")
+
+          finally:
+              connection.close()
+          PY
+
+          if [ ! -s india_locations.db ]; then
+            echo "ERROR: India database was not generated"
+            exit 1
+          fi
+
+          echo "Database generated successfully."
+
           ls -lh india_locations.db
 
-      - name: Upload india_locations.db to Hugging Face
+      # ------------------------------------------------
+      # 7. BUILD SQLITE SEARCH INDEXES
+      # ------------------------------------------------
+      - name: Build FTS5 and RTree Indexes
+        run: |
+          set -e
+
+          if [ ! -f build_indexes.sh ]; then
+            echo "ERROR: build_indexes.sh not found"
+            exit 1
+          fi
+
+          chmod +x build_indexes.sh
+
+          bash build_indexes.sh
+
+          echo "Search indexes built successfully."
+
+      # ------------------------------------------------
+      # 8. VALIDATE DATABASE
+      # ------------------------------------------------
+      - name: Validate SQLite Database
+        run: |
+          set -e
+
+          if [ ! -s india_locations.db ]; then
+            echo "ERROR: Database file is missing or empty"
+            exit 1
+          fi
+
+          echo "Checking SQLite integrity..."
+
+          INTEGRITY=$(
+            sqlite3 india_locations.db "PRAGMA integrity_check;"
+          )
+
+          echo "Integrity result: $INTEGRITY"
+
+          if [ "$INTEGRITY" != "ok" ]; then
+            echo "ERROR: SQLite integrity check failed"
+            exit 1
+          fi
+
+          echo "Checking location records..."
+
+          TOTAL=$(
+            sqlite3 india_locations.db \
+              "SELECT COUNT(*) FROM locations;"
+          )
+
+          echo "Total locations: $TOTAL"
+
+          if ! [[ "$TOTAL" =~ ^[0-9]+$ ]] || [ "$TOTAL" -le 0 ]; then
+            echo "ERROR: No location records found"
+            exit 1
+          fi
+
+          echo "Checking search indexes..."
+
+          sqlite3 india_locations.db \
+            "SELECT COUNT(*) FROM locations_fts;"
+
+          sqlite3 india_locations.db \
+            "SELECT COUNT(*) FROM locations_rtree;"
+
+          echo "Database validation completed."
+
+          echo "Database size:"
+          ls -lh india_locations.db
+
+      # ------------------------------------------------
+      # 9. UPLOAD DATABASE TO HUGGING FACE
+      # ------------------------------------------------
+      - name: Upload Database to Hugging Face
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_HUB_ENABLE_HF_TRANSFER: "1"
         run: |
-          huggingface-cli upload Nivi34/india-overture-maps ./india_locations.db 
+          set -e
+
+          echo "Checking Hugging Face authentication..."
+
+          if [ -z "$HF_TOKEN" ]; then
+            echo "ERROR: HF_TOKEN secret is missing or empty."
+            exit 1
+          fi
+
+          if [ ! -s india_locations.db ]; then
+            echo "ERROR: Database file not found."
+            exit 1
+          fi
+
+          echo "Uploading India database..."
+
+          .venv/bin/hf upload \
+            Nivi34/india-overture-maps \
+            ./india_locations.db \
+            india_locations.db \
+            --repo-type dataset \
+            --token "$HF_TOKEN" \
+            --commit-message "Automated India Overture database update"
+
+          echo "Hugging Face upload completed successfully."
+
+      # ------------------------------------------------
+      # 10. OPTIONAL RENDER REDEPLOYMENT
+      # ------------------------------------------------
+      - name: Trigger Render Redeployment
+        if: success()
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          set -e
+
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "Render deploy hook not configured."
+            echo "Skipping Render redeployment."
+            exit 0
+          fi
+
+          echo "Triggering Render deployment..."
+
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --retry 3 \
+            --retry-delay 5 \
+            -X POST "$RENDER_DEPLOY_HOOK"
+
+          echo "Render deployment triggered successfully."
