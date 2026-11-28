@@ -13,14 +13,16 @@ jobs:
 
       - name: Install DuckDB, SQLite & Hugging Face CLI
         run: |
-          curl -fL "https://github.com" -o duckdb.zip
+          DUCK_URL="https://github.com"
+          curl -fL "$DUCK_URL" -o duckdb.zip
           unzip duckdb.zip && sudo mv duckdb /usr/local/bin/
           sudo apt-get update && sudo apt-get install -y sqlite3 jq
           pip install -U "huggingface_hub[cli]" hf_transfer
 
       - name: Extract Latest Overture India Data & Build Indexes
         run: |
-          LATEST=$(curl -s "https://overturemaps.org" | jq -r '.latest')
+          STAC_URL="https://overturemaps.org"
+          LATEST=$(curl -s "$STAC_URL" | jq -r '.latest')
           echo "Using Overture Release: $LATEST"
           sed "s/__RELEASE__/$LATEST/g" build_india_full.sql > run.sql
           duckdb < run.sql
