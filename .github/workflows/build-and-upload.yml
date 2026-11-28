@@ -13,19 +13,16 @@ jobs:
 
       - name: Install DuckDB, SQLite & Hugging Face CLI
         run: |
-          DUCK_URL="https://github.com"
-          curl -fL "$DUCK_URL" -o duckdb.zip
-          unzip duckdb.zip && sudo mv duckdb /usr/local/bin/
           sudo apt-get update && sudo apt-get install -y sqlite3 jq
-          pip install -U "huggingface_hub[cli]" hf_transfer
+          pip install -U duckdb "huggingface_hub[cli]" hf_transfer
 
       - name: Extract Latest Overture India Data & Build Indexes
         run: |
-          STAC_URL="https://overturemaps.org"
-          LATEST=$(curl -s "$STAC_URL" | jq -r '.latest')
+          STAC_HOST="stac.overturemaps.org"
+          LATEST=$(curl -s "https://${STAC_HOST}/catalog.json" | jq -r '.latest')
           echo "Using Overture Release: $LATEST"
           sed "s/__RELEASE__/$LATEST/g" build_india_full.sql > run.sql
-          duckdb < run.sql
+          python3 -c "import duckdb; duckdb.sql(open('run.sql').read())"
           bash build_indexes.sh
           ls -lh india_locations.db
 
@@ -35,9 +32,3 @@ jobs:
           HF_HUB_ENABLE_HF_TRANSFER: "1"
         run: |
           huggingface-cli upload Nivi34/india-overture-maps ./india_locations.db india_locations.db --repo-type dataset
-
-      - name: Trigger Render Redeploy (Optional)
-        if: env.RENDER_DEPLOY_HOOK != ''
-        env:
-          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
-        run: curl -X POST "$RENDER_DEPLOY_HOOK"
