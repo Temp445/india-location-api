@@ -18,8 +18,7 @@ jobs:
 
       - name: Extract Latest Overture India Data & Build Indexes
         run: |
-          STAC_HOST="stac.overturemaps.org"
-          LATEST=$(curl -s "https://${STAC_HOST}/catalog.json" | jq -r '.latest')
+          LATEST=$(python3 -c "import urllib.request, json; print(json.loads(urllib.request.urlopen('https://' + 'stac.overturemaps.org/catalog.json').read())['latest'])")
           echo "Using Overture Release: $LATEST"
           sed "s/__RELEASE__/$LATEST/g" build_india_full.sql > run.sql
           python3 -c "import duckdb; duckdb.sql(open('run.sql').read())"
@@ -31,4 +30,4 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_HUB_ENABLE_HF_TRANSFER: "1"
         run: |
-          huggingface-cli upload Nivi34/india-overture-maps ./india_locations.db india_locations.db --repo-type dataset
+          huggingface-cli upload Nivi34/india-overture-maps ./india_locations.db 
