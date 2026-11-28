@@ -1,0 +1,41 @@
+name: Build India Overture DB & Upload to Hugging Face
+
+on:
+  schedule:
+    - cron: '0 2 25 * *' # Runs automatically on the 25th of every month
+  workflow_dispatch:       # Lets you trigger the first build manually right now
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install DuckDB, SQLite & Hugging Face CLI
+        run: |
+          curl -L https://github.com -o duckdb.zip
+          unzip duckdb.zip && sudo mv duckdb /usr/local/bin/
+          sudo apt-get update && sudo apt-get install -y sqlite3 jq
+          pip install -U "huggingface_hub[cli]" hf_transfer
+
+      - name: Extract Latest Overture India Data & Build Indexes
+        run: |
+          LATEST=$(curl -s https://overturemaps.org | jq -r '.latest')
+          echo "Using Overture Release: $LATEST"
+          sed "s/__RELEASE__/$LATEST/g" build_india_full.sql > run.sql
+          duckdb < run.sql
+          bash build_indexes.sh
+          ls -lh india_locations.db
+
+      - name: Upload india_locations.db to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_ENABLE_HF_TRANSFER: "1"
+        run: |
+          huggingface-cli upload Nivi34/india-overture-maps ./india_locations.db india_locations.db --repo-type dataset
+
+      - name: Trigger Render Redeploy (Optional)
+        if: env.RENDER_DEPLOY_HOOK != ''
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: curl -X POST "$RENDER_DEPLOY_HOOK"
