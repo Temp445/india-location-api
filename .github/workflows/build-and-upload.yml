@@ -44,29 +44,48 @@ jobs:
             curl \
             jq
 
+          echo "Python version:"
           python3 --version
+
+          echo "SQLite version:"
           sqlite3 --version
 
       # ------------------------------------------------
-      # 3. INSTALL PYTHON PACKAGES
+      # 3. SETUP PYTHON AND HUGGING FACE CLI
       # ------------------------------------------------
       - name: Setup Python Environment
         run: |
           set -e
 
+          echo "Creating Python virtual environment..."
+
           python3 -m venv .venv
+
+          echo "Updating pip..."
 
           .venv/bin/python -m pip install --upgrade pip
 
-          .venv/bin/python -m pip install \
+          echo "Installing required Python packages..."
+
+          .venv/bin/python -m pip install --upgrade \
             duckdb \
             huggingface_hub
 
           echo "Checking DuckDB..."
-          .venv/bin/python -c "import duckdb; print(duckdb.__version__)"
+
+          .venv/bin/python -c \
+            "import duckdb; print('DuckDB version:', duckdb.__version__)"
 
           echo "Checking Hugging Face CLI..."
+
+          if [ ! -x ".venv/bin/hf" ]; then
+            echo "ERROR: Hugging Face CLI was not installed."
+            exit 1
+          fi
+
           .venv/bin/hf --help
+
+          echo "Python environment ready."
 
       # ------------------------------------------------
       # 4. GET LATEST OVERTURE RELEASE
@@ -75,6 +94,8 @@ jobs:
         id: overture
         run: |
           set -e
+
+          echo "Fetching latest Overture release..."
 
           LATEST=$(
             python3 - <<'PY'
@@ -85,7 +106,9 @@ jobs:
 
           request = urllib.request.Request(
               url,
-              headers={"User-Agent": "ACE-India-Location-API"}
+              headers={
+                  "User-Agent": "ACE-India-Location-API"
+              }
           )
 
           with urllib.request.urlopen(request, timeout=60) as response:
@@ -94,11 +117,18 @@ jobs:
           release = data.get("latest")
 
           if not release:
-              raise RuntimeError("Latest Overture release not found")
+              raise RuntimeError(
+                  "Latest Overture release not found"
+              )
 
           print(release)
           PY
           )
+
+          if [ -z "$LATEST" ]; then
+            echo "ERROR: Overture release is empty."
+            exit 1
+          fi
 
           echo "Overture Release: $LATEST"
 
@@ -114,21 +144,23 @@ jobs:
           set -e
 
           if [ ! -f build_india_full.sql ]; then
-            echo "ERROR: build_india_full.sql not found"
+            echo "ERROR: build_india_full.sql not found."
             exit 1
           fi
 
           if [ -z "$OVERTURE_RELEASE" ]; then
-            echo "ERROR: Overture release is empty"
+            echo "ERROR: Overture release is empty."
             exit 1
           fi
+
+          echo "Preparing SQL for release: $OVERTURE_RELEASE"
 
           sed \
             "s/__RELEASE__/${OVERTURE_RELEASE}/g" \
             build_india_full.sql > run.sql
 
           if grep -q "__RELEASE__" run.sql; then
-            echo "ERROR: Overture release placeholder remains"
+            echo "ERROR: SQL release placeholder remains."
             exit 1
           fi
 
@@ -160,14 +192,16 @@ jobs:
 
               connection.execute(sql)
 
-              print("Database extraction completed successfully.")
+              print(
+                  "Database extraction completed successfully."
+              )
 
           finally:
               connection.close()
           PY
 
           if [ ! -s india_locations.db ]; then
-            echo "ERROR: India database was not generated"
+            echo "ERROR: India database was not generated."
             exit 1
           fi
 
@@ -183,38 +217,41 @@ jobs:
           set -e
 
           if [ ! -f build_indexes.sh ]; then
-            echo "ERROR: build_indexes.sh not found"
+            echo "ERROR: build_indexes.sh not found."
             exit 1
           fi
 
           chmod +x build_indexes.sh
+
+          echo "Building FTS5 and RTree indexes..."
 
           bash build_indexes.sh
 
           echo "Search indexes built successfully."
 
       # ------------------------------------------------
-      # 8. VALIDATE DATABASE
+      # 8. VALIDATE SQLITE DATABASE
       # ------------------------------------------------
       - name: Validate SQLite Database
         run: |
           set -e
 
           if [ ! -s india_locations.db ]; then
-            echo "ERROR: Database file is missing or empty"
+            echo "ERROR: Database file is missing or empty."
             exit 1
           fi
 
           echo "Checking SQLite integrity..."
 
           INTEGRITY=$(
-            sqlite3 india_locations.db "PRAGMA integrity_check;"
+            sqlite3 india_locations.db \
+              "PRAGMA integrity_check;"
           )
 
           echo "Integrity result: $INTEGRITY"
 
           if [ "$INTEGRITY" != "ok" ]; then
-            echo "ERROR: SQLite integrity check failed"
+            echo "ERROR: SQLite integrity check failed."
             exit 1
           fi
 
@@ -228,19 +265,39 @@ jobs:
           echo "Total locations: $TOTAL"
 
           if ! [[ "$TOTAL" =~ ^[0-9]+$ ]] || [ "$TOTAL" -le 0 ]; then
-            echo "ERROR: No location records found"
+            echo "ERROR: No location records found."
             exit 1
           fi
 
-          echo "Checking search indexes..."
+          echo "Checking FTS5 index..."
 
-          sqlite3 india_locations.db \
-            "SELECT COUNT(*) FROM locations_fts;"
+          FTS_COUNT=$(
+            sqlite3 india_locations.db \
+              "SELECT COUNT(*) FROM locations_fts;"
+          )
 
-          sqlite3 india_locations.db \
-            "SELECT COUNT(*) FROM locations_rtree;"
+          echo "FTS5 records: $FTS_COUNT"
 
-          echo "Database validation completed."
+          echo "Checking RTree index..."
+
+          RTREE_COUNT=$(
+            sqlite3 india_locations.db \
+              "SELECT COUNT(*) FROM locations_rtree;"
+          )
+
+          echo "RTree records: $RTREE_COUNT"
+
+          if ! [[ "$FTS_COUNT" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid FTS5 record count."
+            exit 1
+          fi
+
+          if ! [[ "$RTREE_COUNT" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid RTree record count."
+            exit 1
+          fi
+
+          echo "Database validation completed successfully."
 
           echo "Database size:"
           ls -lh india_locations.db
@@ -262,9 +319,16 @@ jobs:
           fi
 
           if [ ! -s india_locations.db ]; then
-            echo "ERROR: Database file not found."
+            echo "ERROR: Database file not found or empty."
             exit 1
           fi
+
+          if [ ! -x ".venv/bin/hf" ]; then
+            echo "ERROR: Hugging Face CLI not found."
+            exit 1
+          fi
+
+          echo "Hugging Face CLI is available."
 
           echo "Uploading India database..."
 
