@@ -1,4 +1,3 @@
-
 name: Build India Overture DB & Upload to Hugging Face
 
 on:
@@ -20,12 +19,11 @@ jobs:
     timeout-minutes: 360
 
     steps:
-
       # ------------------------------------------------
       # 1. CHECKOUT SOURCE CODE
       # ------------------------------------------------
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       # ------------------------------------------------
       # 2. INSTALL SYSTEM DEPENDENCIES
@@ -58,33 +56,28 @@ jobs:
           set -e
 
           echo "Creating Python virtual environment..."
-
           python3 -m venv .venv
 
           echo "Updating pip..."
-
           .venv/bin/python -m pip install --upgrade pip
 
           echo "Installing required Python packages..."
-
           .venv/bin/python -m pip install --upgrade \
             duckdb \
-            huggingface_hub
+            huggingface_hub \
+            hf_transfer
 
           echo "Checking DuckDB..."
-
           .venv/bin/python -c \
             "import duckdb; print('DuckDB version:', duckdb.__version__)"
 
           echo "Checking Hugging Face CLI..."
-
           if [ ! -x ".venv/bin/hf" ]; then
             echo "ERROR: Hugging Face CLI was not installed."
             exit 1
           fi
 
           .venv/bin/hf --help
-
           echo "Python environment ready."
 
       # ------------------------------------------------
@@ -98,28 +91,44 @@ jobs:
           echo "Fetching latest Overture release..."
 
           LATEST=$(
-            python3 - <<'PY'
+            .venv/bin/python - <<'PY'
           import json
+          import re
           import urllib.request
 
-          url = "https://stac.overturemaps.org/catalog.json"
+          headers = {"User-Agent": "ACE-India-Location-API"}
 
-          request = urllib.request.Request(
-              url,
-              headers={
-                  "User-Agent": "ACE-India-Location-API"
-              }
-          )
+          def fetch_text(url: str) -> str:
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return resp.read().decode("utf-8", errors="replace")
 
-          with urllib.request.urlopen(request, timeout=60) as response:
-              data = json.load(response)
+          release = None
 
-          release = data.get("latest")
+          # 1. Try STAC catalog.json
+          try:
+              data = json.loads(fetch_text("https://stac.overturemaps.org/catalog.json"))
+              if isinstance(data, dict):
+                  release = data.get("latest")
+                  if not release and isinstance(data.get("collections"), list):
+                      ids = [
+                          c.get("id") for c in data["collections"]
+                          if isinstance(c, dict) and c.get("id") and re.match(r"^\d{4}-\d{2}-\d{2}\.\d+$", str(c.get("id")))
+                      ]
+                      if ids:
+                          release = sorted(ids)[-1]
+          except Exception:
+              pass
+
+          # 2. Fallback to Overture release calendar / docs
+          if not release:
+              html = fetch_text("https://docs.overturemaps.org/release-calendar/")
+              matches = re.findall(r"\b(202\d-\d{2}-\d{2}\.\d+)\b", html)
+              if matches:
+                  release = sorted(set(matches))[-1]
 
           if not release:
-              raise RuntimeError(
-                  "Latest Overture release not found"
-              )
+              raise RuntimeError("Latest Overture release not found")
 
           print(release)
           PY
@@ -131,7 +140,6 @@ jobs:
           fi
 
           echo "Overture Release: $LATEST"
-
           echo "release=$LATEST" >> "$GITHUB_OUTPUT"
 
       # ------------------------------------------------
@@ -191,11 +199,7 @@ jobs:
                   sql = file.read()
 
               connection.execute(sql)
-
-              print(
-                  "Database extraction completed successfully."
-              )
-
+              print("Database extraction completed successfully.")
           finally:
               connection.close()
           PY
@@ -206,7 +210,6 @@ jobs:
           fi
 
           echo "Database generated successfully."
-
           ls -lh india_locations.db
 
       # ------------------------------------------------
@@ -224,9 +227,7 @@ jobs:
           chmod +x build_indexes.sh
 
           echo "Building FTS5 and RTree indexes..."
-
           bash build_indexes.sh
-
           echo "Search indexes built successfully."
 
       # ------------------------------------------------
@@ -242,12 +243,7 @@ jobs:
           fi
 
           echo "Checking SQLite integrity..."
-
-          INTEGRITY=$(
-            sqlite3 india_locations.db \
-              "PRAGMA integrity_check;"
-          )
-
+          INTEGRITY=$(sqlite3 india_locations.db "PRAGMA integrity_check;")
           echo "Integrity result: $INTEGRITY"
 
           if [ "$INTEGRITY" != "ok" ]; then
@@ -256,12 +252,7 @@ jobs:
           fi
 
           echo "Checking location records..."
-
-          TOTAL=$(
-            sqlite3 india_locations.db \
-              "SELECT COUNT(*) FROM locations;"
-          )
-
+          TOTAL=$(sqlite3 india_locations.db "SELECT COUNT(*) FROM locations;")
           echo "Total locations: $TOTAL"
 
           if ! [[ "$TOTAL" =~ ^[0-9]+$ ]] || [ "$TOTAL" -le 0 ]; then
@@ -270,21 +261,11 @@ jobs:
           fi
 
           echo "Checking FTS5 index..."
-
-          FTS_COUNT=$(
-            sqlite3 india_locations.db \
-              "SELECT COUNT(*) FROM locations_fts;"
-          )
-
+          FTS_COUNT=$(sqlite3 india_locations.db "SELECT COUNT(*) FROM locations_fts;")
           echo "FTS5 records: $FTS_COUNT"
 
           echo "Checking RTree index..."
-
-          RTREE_COUNT=$(
-            sqlite3 india_locations.db \
-              "SELECT COUNT(*) FROM locations_rtree;"
-          )
-
+          RTREE_COUNT=$(sqlite3 india_locations.db "SELECT COUNT(*) FROM locations_rtree;")
           echo "RTree records: $RTREE_COUNT"
 
           if ! [[ "$FTS_COUNT" =~ ^[0-9]+$ ]]; then
@@ -298,7 +279,6 @@ jobs:
           fi
 
           echo "Database validation completed successfully."
-
           echo "Database size:"
           ls -lh india_locations.db
 
@@ -308,6 +288,7 @@ jobs:
       - name: Upload Database to Hugging Face
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_ENABLE_HF_TRANSFER: "1"
         run: |
           set -e
 
@@ -329,7 +310,6 @@ jobs:
           fi
 
           echo "Hugging Face CLI is available."
-
           echo "Uploading India database..."
 
           .venv/bin/hf upload \
