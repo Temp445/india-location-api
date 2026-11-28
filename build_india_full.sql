@@ -16,17 +16,17 @@ INSERT INTO raw_india
 SELECT
     names.primary AS name,
     COALESCE(categories.primary, 'company') AS category,
-    COALESCE(addresses.freeform, '') AS street,
-    COALESCE(addresses.locality, '') AS locality,
-    COALESCE(addresses.region, '') AS state,
-    COALESCE(addresses.postcode, '') AS postcode,
+    COALESCE(addresses[1].freeform, '') AS street,
+    COALESCE(addresses[1].locality, '') AS locality,
+    COALESCE(addresses[1].region, '') AS state,
+    COALESCE(addresses[1].postcode, '') AS postcode,
     ROUND(ST_Y(geometry), 6) AS lat,
     ROUND(ST_X(geometry), 6) AS lng,
     1 AS priority
 FROM read_parquet('s3://overturemaps-us-west-2/release/__RELEASE__/theme=places/type=place/*', filename=true, hive_partitioning=1)
 WHERE bbox.xmin BETWEEN 68.0 AND 97.5
   AND bbox.ymin BETWEEN 6.5 AND 37.5
-  AND addresses.country = 'IN'
+  AND addresses[1].country = 'IN'
   AND names.primary IS NOT NULL
   AND confidence >= 0.65;
 
@@ -36,8 +36,8 @@ SELECT
     TRIM(CONCAT_WS(' ', number, street)) AS name,
     'address' AS category,
     COALESCE(street, '') AS street,
-    COALESCE(address_levels.value, '') AS locality,
-    COALESCE(address_levels.value, '') AS state,
+    COALESCE(address_levels[2].value, '') AS locality,
+    COALESCE(address_levels[1].value, '') AS state,
     COALESCE(postcode, '') AS postcode,
     ROUND(ST_Y(geometry), 6) AS lat,
     ROUND(ST_X(geometry), 6) AS lng,
