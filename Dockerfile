@@ -6,7 +6,9 @@ RUN npm install --omit=dev
 COPY server.js ./
 
 # Download latest All-India SQLite DB directly from Hugging Face CDN
-RUN curl -fL "https://huggingface.co" -o india_locations.db
+ENV HF_HOST="huggingface.co"
+ENV HF_PATH="datasets/Nivi34/india-overture-maps/resolve/main/india_locations.db"
+RUN curl -fL "https://${HF_HOST}/${HF_PATH}" -o india_locations.db
 
 EXPOSE 3000
 CMD ["npm", "start"]
